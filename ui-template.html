@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Résumé Review Workbench</title>
+<style>
+:root{color-scheme:light;--ink:#142732;--muted:#4c616e;--line:#d3e0e4;--paper:#f3f7f8;--card:#fff;--accent:#005b55;--accent-bg:#e2f2ed}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:1060px;margin:auto;padding:30px 22px 60px} a{color:var(--accent)}
+h1,h2,h3,p{margin:0 0 12px} h1{font-size:clamp(2rem,5vw,3.6rem);line-height:1.08;letter-spacing:-.045em}
+h2{font-size:1.31rem} h3{font-size:1.07rem;margin:0}.eyebrow{font-size:.75rem;letter-spacing:.13em;font-weight:750;color:var(--accent);text-transform:uppercase}
+.intro{max-width:680px;color:var(--muted);font-size:1.08rem}.mode{margin:22px 0;padding:11px 14px;border-left:4px solid var(--accent);background:var(--accent-bg)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:16px}.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}.field{display:block;font-weight:700;margin-bottom:6px}
+textarea,select{font:inherit;color:var(--ink);border:1px solid #8fa6af;border-radius:8px;background:#fdfefe;padding:10px}
+textarea{width:100%;min-height:185px;resize:vertical}textarea:read-only{background:#f3f7f8}input[type=file]{max-width:100%}
+button{font:inherit;font-weight:700;cursor:pointer;border:1px solid var(--accent);border-radius:8px;padding:9px 13px;background:white;color:var(--accent)}
+button.primary{background:var(--accent);color:white}button:disabled{opacity:.6;cursor:wait}
+:focus-visible{outline:3px solid #317ec4;outline-offset:3px} .note{color:var(--muted);font-size:.91rem}
+.counts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:15px 0}.tile{background:var(--paper);border-radius:8px;padding:10px}.tile b{display:block;font-size:1.34rem}
+.finding{border-top:1px solid var(--line);padding:14px 0}.finding p{margin:7px 0}.finding summary{cursor:pointer;color:var(--accent)}.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 8px;font-size:.78rem;margin-left:7px}
+.badge.demonstrated{background:#e2f2ed}.badge.mentioned{background:#fff3d8}.badge.not_found{background:#fcece5}
+blockquote{margin:8px 0;padding:7px 10px;border-left:3px solid #a3b9c0;overflow-wrap:anywhere}.error{color:#882800}
+pre{font:14px/1.45 ui-monospace,monospace;background:var(--paper);padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}
+@media(max-width:640px){main{padding:22px 12px 48px}.panel{padding:14px}.columns{grid-template-columns:1fr}.counts{gap:5px}.tile{padding:8px}.toolbar>*{max-width:100%}}
+</style>
+<body data-mode="demo">
+<main>
+  <p class="eyebrow">Applicant workbench</p>
+  <h1>Résumé evidence review</h1>
+  <p class="intro">Compare a résumé with one job posting. See which requirements have supporting lines, which are only mentioned, and which aren’t visible in the text.</p>
+  <p id="mode" class="mode"></p>
+  <section class="panel" aria-labelledby="compare-title">
+    <h2 id="compare-title">1. Compare the documents</h2>
+    <div class="toolbar">
+      <label for="example">Fictional example</label><select id="example"></select>
+      <button id="load" type="button">Load sample</button>
+      <div id="upload-wrap" hidden><label for="upload">or extract text from a PDF</label> <input id="upload" type="file" accept="application/pdf,.pdf"></div>
+    </div>
+    <div class="columns">
+      <div><label class="field" for="resume">Résumé text</label><textarea id="resume" maxlength="16000" spellcheck="false"></textarea></div>
+      <div><label class="field" for="posting">Job posting</label><textarea id="posting" maxlength="16000" spellcheck="false"></textarea></div>
+    </div>
+    <div class="toolbar"><button class="primary" id="compare" type="button">Compare evidence</button><span id="status" role="status"></span></div>
+  </section>
+  <section id="report" class="panel" aria-labelledby="report-title" hidden>
+    <h2 id="report-title">2. Review the evidence</h2>
+    <p class="note">Text signals only. This isn’t an ATS score, hiring recommendation, or verification of someone’s experience.</p>
+    <div id="counts" class="counts"></div><div id="findings"></div>
+    <button id="download" type="button">Download text report</button>
+  </section>
+  <section id="coach" class="panel" aria-labelledby="coach-title" hidden>
+    <h2 id="coach-title">3. Optional AI editing questions</h2>
+    <p class="note">Preview the exact selected excerpts before sending anything to OpenAI. Basic contact masking can miss personal details. This stays off unless you explicitly send.</p>
+    <button id="preview" type="button">Preview selected excerpts</button>
+    <pre id="payload" hidden></pre>
+    <button id="send" type="button" hidden>Send these excerpts to OpenAI</button>
+    <div id="questions" aria-live="polite"></div>
+  </section>
+  <p class="note"><a href="https://github.com/varkala-dev/resume-review-llm-bot">Source, tests, and local setup on GitHub</a></p>
+</main>
+<script id="fixture-data" type="application/json">RESUME_DEMO_PAYLOAD</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const local = document.body.dataset.mode === "local";
+const examples = JSON.parse($("fixture-data").textContent);
+const labels = {demonstrated:"Work example found", mentioned:"Mention only", not_found:"Not found in text"};
+let report = null;
+let preview = null;
+
+function node(tag, txt) {
+  const el = document.createElement(tag);
+  if (txt !== undefined) el.textContent = txt;
+  return el;
+}
+function state(text, error=false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("error", error);
+}
+function clearPreview() {
+  preview = null;
+  $("send").hidden = true;
+  $("payload").hidden = true;
+  $("payload").textContent = "";
+  $("questions").replaceChildren();
+}
+function clearResults() {
+  report = null;
+  $("report").hidden = true;
+  $("coach").hidden = true;
+  clearPreview();
+}
+function chosenExample() { return examples[Number($("example").value)]; }
+function loadExample() {
+  const x = chosenExample();
+  $("resume").value = x.resume;
+  $("posting").value = x.posting;
+  clearResults();
+  state("Fictional sample loaded.");
+}
+async function api(path, body, content="application/json") {
+  const r = await fetch(path, {
+    method:"POST",headers:{"Content-Type":content},
+    body:content === "application/json" ? JSON.stringify(body) : body
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The request did not succeed.");
+  return data;
+}
+function inputs() { return {resume:$("resume").value, posting:$("posting").value}; }
+function render(data) {
+  report = data;
+  $("counts").replaceChildren(...Object.entries(labels).map(([key,label])=>{
+    const el = node("div"); el.className = "tile"; el.append(node("b", data.counts[key]),node("span",label)); return el;
+  }));
+  $("findings").replaceChildren();
+  if (!data.requirements.length) $("findings").append(node("p","No catalog terms matched. Review the posting manually."));
+  for (const item of data.requirements) {
+    const req = item.requirement;
+    const card = node("article"); card.className = "finding";
+    const heading = node("h3", req.skill);
+    const badge = node("span",labels[item.status]); badge.className = "badge " + item.status;
+    heading.append(badge);
+    const detail = node("details");
+    detail.append(node("summary","Inspect the posting and résumé lines ("+req.priority+")"));
+    detail.append(node("blockquote","Posting line "+req.posting.number+": "+req.posting.text));
+    for (const ev of item.evidence) detail.append(node("blockquote","Résumé line "+ev.number+": "+ev.text));
+    if (!item.evidence.length) detail.append(node("p","No supporting résumé line was found."));
+    card.append(heading,node("p",item.next_step),detail);
+    $("findings").append(card);
+  }
+  $("report").hidden = false;
+  $("coach").hidden = !local || !data.requirements.some(x=>x.evidence.length);
+}
+for (const [i, example] of examples.entries()) {
+  const option = node("option",example.name); option.value = i; $("example").append(option);
+}
+$("mode").textContent = local
+  ? "Local mode. Résumé extraction and matching run on this computer. Optional coaching sends excerpts only after you preview them."
+  : "Public demo. Choose a fictional example; no uploads, edits, network calls, or API key.";
+$("upload-wrap").hidden = !local;
+$("resume").readOnly = $("posting").readOnly = !local;
+$("load").addEventListener("click", loadExample);
+for (const id of ["resume", "posting"]) $(id).addEventListener("input",clearResults);
+if (!local) {
+  $("example").addEventListener("change",loadExample);
+  loadExample();
+}
+$("compare").addEventListener("click", async()=>{
+  clearResults(); $("compare").disabled = true;
+  try { render(local ? await api("/review",inputs()) : chosenExample().report); state("Comparison complete."); }
+  catch(e) { state(e.message,true); }
+  finally { $("compare").disabled = false; }
+});
+$("upload").addEventListener("change", async()=>{
+  const file = $("upload").files[0];
+  if (!file) return;
+  clearResults();
+  try {
+    if (file.size > 5*1024*1024) throw new Error("Use a PDF no larger than 5 MiB.");
+    const {text} = await api("/pdf",file,"application/pdf");
+    if (text.length > 16000) throw new Error("This PDF has more than 16,000 characters. Paste the relevant text instead.");
+    $("resume").value = text; state("PDF text extracted in memory.");
+  } catch(e) { state(e.message,true); }
+});
+$("download").addEventListener("click",()=>{
+  if (!report) return;
+  const lines = ["Résumé evidence review","Text signals only, not a hiring score.",""];
+  for (const x of report.requirements) {
+    lines.push(x.requirement.skill+" · "+labels[x.status],x.next_step);
+    for (const ev of x.evidence) lines.push("L"+ev.number+" "+ev.text);
+    lines.push("");
+  }
+  const object = URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/plain"}));
+  const link = node("a"); link.href = object; link.download = "resume-evidence-review.txt";
+  document.body.append(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(object),1000);
+});
+$("preview").addEventListener("click",async()=>{
+  clearPreview(); $("preview").disabled = true;
+  try {
+    preview = await api("/coaching/preview",inputs());
+    if (!preview.excerpts.length) throw new Error("No matched evidence to send.");
+    $("payload").textContent = JSON.stringify(preview.excerpts,null,2);
+    $("payload").hidden = $("send").hidden = false;
+  } catch(e) { $("questions").textContent = e.message; }
+  finally { $("preview").disabled = false; }
+});
+$("send").addEventListener("click",async()=>{
+  if (!preview) return;
+  const digest = preview.confirmation_digest;
+  clearPreview(); $("questions").textContent = "Requesting editing questions…";
+  try {
+    const data = await api("/coaching",{...inputs(),confirmation_digest:digest});
+    $("questions").replaceChildren(...data.questions.map(q=>node("p",q.requirement_id+" · line "+q.resume_line+" — "+q.question)));
+    if (!data.questions.length) $("questions").textContent = "No valid editing questions returned. Your offline report is unchanged.";
+  } catch(e) { $("questions").textContent = e.message; }
+});
+</script>
+</body>
+</html>
